@@ -1,6 +1,8 @@
 # Real-Time Driver Drowsiness & Distraction Monitor
 
-A real-time biometric driver monitoring system built with **MediaPipe Tasks (`FaceLandmarker`)**, **OpenCV**, **FastAPI**, **WebSockets**, **Chart.js**, and **SQLite**, with optional zero-backend **WebAssembly edge execution**.
+**Live Edge Demo (Vercel):** [https://real-time-driverdrowiness-distracti.vercel.app/](https://real-time-driverdrowiness-distracti.vercel.app/)
+
+A real-time biometric driver monitoring system built with **MediaPipe Tasks (`FaceLandmarker` + `HandLandmarker`)**, **OpenCV**, **FastAPI**, **WebSockets**, **Chart.js**, and **SQLite**, with a **Crisp SaaS Light** telemetry dashboard and zero-backend **WebAssembly edge execution**.
 
 ## System Architecture
 
@@ -60,7 +62,9 @@ A real-time biometric driver monitoring system built with **MediaPipe Tasks (`Fa
 │       ├── edge.html       # Zero-backend browser WebAssembly mode
 │       └── vendor/         # Vendored Chart.js UMD bundle
 ├── public/
-│   └── index.html          # Vercel static Edge WebAssembly HUD (Chart.js + Signal Inspector)
+│   └── index.html          # Vercel static Edge WebAssembly HUD (Crisp SaaS Light + Signal Inspector)
+├── scripts/
+│   └── vercel_build.sh     # Vercel build script fetching .task models & bundling assets
 ├── vercel.json             # Vercel static Edge deployment configuration
 ├── LICENSE                 # MIT License
 └── tests/                  # Unit and integration test suite
@@ -68,9 +72,11 @@ A real-time biometric driver monitoring system built with **MediaPipe Tasks (`Fa
 
 ## Vercel Deployment (Zero-Backend Edge Mode)
 
-This repository includes [vercel.json](vercel.json), `.vercelignore`, and `public/index.html` configured for one-click static deployment on Vercel:
+- **Live Deployment**: [https://real-time-driverdrowiness-distracti.vercel.app/](https://real-time-driverdrowiness-distracti.vercel.app/)
+
+This repository includes [vercel.json](vercel.json), [scripts/vercel_build.sh](scripts/vercel_build.sh), `.vercelignore`, and `public/index.html` configured for static Edge WebAssembly deployment on Vercel:
 - Runs `@mediapipe/tasks-vision` (`FaceLandmarker` + `HandLandmarker`) directly in the visitor's browser via WebAssembly—no server GPU/Python runtime required and zero video frames leave the device.
-- `vercel.json` fetches `face_landmarker.task` and `hand_landmarker.task` from MediaPipe's official CDN and copies `chart.umd.min.js` into `public/` at build time, setting `Permissions-Policy: camera=(self)`.
+- `vercel.json` invokes `bash scripts/vercel_build.sh` to fetch `face_landmarker.task` and `hand_landmarker.task` from MediaPipe's official CDN and copy `chart.umd.min.js` into `public/` at build time, setting `Permissions-Policy: camera=(self)`.
 - Deploy by importing the GitHub repository in Vercel (or running `vercel --prod`).
 
 ## Quick Start (Local Python Backend)
