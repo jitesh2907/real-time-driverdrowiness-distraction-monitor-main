@@ -1,0 +1,30 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local runtime SQLite databases & logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# Large MediaPipe model bundles (auto-fetched on build/startup)
+models/*.task
+
+# Vercel build artifacts copied into public/ during deploy
+public/models/
+public/static/
+.vercel/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.env

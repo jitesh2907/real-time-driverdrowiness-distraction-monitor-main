@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Edge WebAssembly Mode — Zero-Backend Driver Monitor</title>
+  <script src="/static/vendor/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #090e16;
+      --panel: #111927;
+      --border: #223047;
+      --text: #e7eef8;
+      --muted: #8ea1bc;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --orange: #f97316;
+      --red: #ef4444;
+      --cyan: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); padding: 18px; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+    button, a.btn {
+      background: #1b2738; color: var(--text); border: 1px solid var(--border);
+      padding: 8px 14px; border-radius: 8px; font-weight: 600; cursor: pointer; text-decoration: none; font-size: 0.85rem;
+    }
+    button:hover, a.btn:hover { border-color: var(--cyan); }
+    .grid { display: grid; grid-template-columns: 1.2fr 1fr; gap: 14px; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .card h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 10px; }
+    .video-stage { position: relative; background: #05080f; border-radius: 8px; overflow: hidden; aspect-ratio: 4/3; }
+    video, canvas.overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+    .kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .kpi { background: #0d1420; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+    .kpi .label { font-size: 0.74rem; color: var(--muted); }
+    .kpi .val { font-size: 1.25rem; font-weight: 700; margin-top: 3px; }
+    .pill { padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; border: 1px solid var(--cyan); color: var(--cyan); }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 style="font-size:1.2rem;">Zero-Backend Edge WebAssembly Mode (@mediapipe/tasks-vision)</h1>
+      <p style="font-size:0.82rem; color:var(--muted);">100% browser-side WASM inference (478 landmarks + 10 iris gaze + 52 ARKit blendshapes) &mdash; zero video leaves device</p>
+    </div>
+    <div style="display:flex; gap:8px; align-items:center;">
+      <span id="edgeState" class="pill">READY</span>
+      <button id="startBtn">Start Local Camera</button>
+      <a class="btn" href="/">Back to Backend HUD</a>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div class="card">
+      <h2>On-Device Webcam + Iris &amp; Landmark Overlay</h2>
+      <div class="video-stage">
+        <video id="webcam" autoplay playsinline muted></video>
+        <canvas id="overlay" class="overlay"></canvas>
+      </div>
+    </div>
+    <div class="card">
+      <h2>On-Device AI-Edge Telemetry</h2>
+      <div class="kpis">
+        <div class="kpi"><div class="label">Alertness Score</div><div class="val" id="eScore">100.0</div></div>
+        <div class="kpi"><div class="label">PERCLOS (60s)</div><div class="val" id="ePerclos">0.0%</div></div>
+        <div class="kpi"><div class="label">EAR / Closure</div><div class="val" id="eEar">0.000</div></div>
+        <div class="kpi"><div class="label">Yaw / Pitch</div><div class="val" id="ePose">+0.0&deg; / +0.0&deg;</div></div>
+        <div class="kpi"><div class="label">Iris Gaze Zone</div><div class="val" id="eGaze">ROAD_CENTER</div></div>
+        <div class="kpi"><div class="label">Blink Rate / Load</div><div class="val" id="eBlink">0.0 /min</div></div>
+        <div class="kpi"><div class="label">Inference FPS</div><div class="val" id="eFps">0.0</div></div>
+        <div class="kpi"><div class="label">Status</div><div class="val" id="eStatus">IDLE</div></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { FilesetResolver, FaceLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/vision_bundle.mjs';
+
+    const LEFT_EYE = [33, 160, 158, 133, 153, 144];
+    const RIGHT_EYE = [362, 385, 387, 263, 373, 380];
+    const LEFT_IRIS = [468, 469, 470, 471, 472];
+    const RIGHT_IRIS = [473, 474, 475, 476, 477];
+
+    function dist(a, b, w, h) {
+      return Math.hypot((a.x - b.x) * w, (a.y - b.y) * h);
+    }
+
+    function computeEAR(lms, idx, w, h) {
+      const horiz = dist(lms[idx[0]], lms[idx[3]], w, h);
+      if (horiz < 1e-5) return 0;
+      return (dist(lms[idx[1]], lms[idx[5]], w, h) + dist(lms[idx[2]], lms[idx[4]], w, h)) / (2 * horiz);
+    }
+
+    function irisGaze(lms) {
+      if (lms.length < 478) return { gx: 0, gy: 0, zone: 'ROAD_CENTER' };
+      const eye = (iris, o, i, t, b) => {
+        const ix = iris.reduce((s, k) => s + lms[k].x, 0) / iris.length;
+        const iy = iris.reduce((s, k) => s + lms[k].y, 0) / iris.length;
+        const cx = 0.5 * (lms[o].x + lms[i].x);
+        const cy = 0.5 * (lms[t].y + lms[b].y);
+        const hw = Math.max(Math.abs(lms[i].x - lms[o].x) * 0.5, 1e-4);
+        const hh = Math.max(Math.abs(lms[b].y - lms[t].y) * 0.5, hw * 0.32);
+        return [(ix - cx) / hw, (cy - iy) / hh];
+      };
+      const [gxl, gyl] = eye(LEFT_IRIS, 33, 133, 159, 145);
+      const [gxr, gyr] = eye(RIGHT_IRIS, 362, 263, 386, 374);
+      const gx = 0.5 * (gxl + gxr);
+      const gy = 0.5 * (gyl + gyr);
+      let zone = 'ROAD_CENTER';
+      if (gy < -0.32) zone = 'DOWN_LAP_PHONE';
+      else if (gy > 0.38) zone = 'UP_MIRROR';
+      else if (gx < -0.42) zone = 'LEFT_MIRROR_WINDOW';
+      else if (gx > 0.42) zone = 'RIGHT_PASSENGER';
+      return { gx, gy, zone };
+    }
+
+    function extractPose(m) {
+      const fx = m[2], fy = m[6], fz = m[10];
+      const yaw = Math.atan2(fx, fz) * (180 / Math.PI);
+      const pitch = Math.atan2(fy, Math.hypot(fx, fz)) * (180 / Math.PI);
+      return { pitch, yaw };
+    }
+
+    let landmarker = null;
+    let running = false;
+    let calStart = null;
+    let earSamples = [];
+    let earBaseline = 0.29;
+    let pitch0 = 0, yaw0 = 0;
+    let closedStreak = 0, tier3 = false, openRecStreak = 0, offRoadStreak = 0;
+    let inBlink = false, blinkStart = 0;
+    let lastTs = null;
+    const perclosHist = [];
+    const blinkTimes = [];
+    const gazeHist = [];
+
+    async function initWasm() {
+      document.getElementById('edgeState').textContent = 'LOADING WASM...';
+      const fileset = await FilesetResolver.forVisionTasks(
+        'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm'
+      );
+      landmarker = await FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: '/models/face_landmarker.task' },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        outputFaceBlendshapes: true,
+        outputFacialTransformationMatrixes: true,
+      });
+      document.getElementById('edgeState').textContent = 'WASM READY';
+    }
+
+    document.getElementById('startBtn').onclick = async () => {
+      if (!landmarker) await initWasm();
+      const video = document.getElementById('webcam');
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+      video.srcObject = stream;
+      await video.play();
+      running = true;
+      calStart = performance.now();
+      requestAnimationFrame(loop);
+    };
+
+    function loop(now) {
+      if (!running) return;
+      const video = document.getElementById('webcam');
+      const canvas = document.getElementById('overlay');
+      const ctx = canvas.getContext('2d');
+      canvas.width = video.videoWidth || 640;
+      canvas.height = video.videoHeight || 480;
+
+      const dt = lastTs === null ? 0 : Math.min(0.5, (now - lastTs) / 1000);
+      const fps = dt > 0 ? (1 / dt) : 0;
+      lastTs = now;
+
+      const res = landmarker.detectForVideo(video, now);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      if (res.faceLandmarks && res.faceLandmarks.length > 0) {
+        const lms = res.faceLandmarks[0];
+        const ear = 0.5 * (
+          computeEAR(lms, LEFT_EYE, canvas.width, canvas.height) +
+          computeEAR(lms, RIGHT_EYE, canvas.width, canvas.height)
+        );
+        const bs = Object.fromEntries((res.faceBlendshapes?.[0]?.categories || []).map(c => [c.categoryName, c.score]));
+        const blink = 0.5 * ((bs.eyeBlinkLeft || 0) + (bs.eyeBlinkRight || 0));
+        const smile = 0.5 * ((bs.mouthSmileLeft || 0) + (bs.mouthSmileRight || 0));
+        const mat = res.facialTransformationMatrixes?.[0]?.data;
+        const rawPose = mat ? extractPose(mat) : { pitch: 0, yaw: 0 };
+        const gz = irisGaze(lms);
+
+        if ((now - calStart) < 3000) {
+          if (blink < 0.4) earSamples.push(ear);
+          pitch0 = rawPose.pitch;
+          yaw0 = rawPose.yaw;
+          document.getElementById('eStatus').textContent = 'CALIBRATING';
+        } else {
+          if (earSamples.length > 5) {
+            earSamples.sort((a, b) => a - b);
+            earBaseline = earSamples[Math.floor(earSamples.length / 2)];
+            earSamples = [];
+          }
+          const yaw = rawPose.yaw - yaw0;
+          const pitch = rawPose.pitch - pitch0;
+          const turnAlpha = Math.max(Math.abs(yaw), Math.abs(pitch)) > 20 ? 0.80 : 0.55;
+          const smileAlpha = smile >= 0.30 ? 0.85 : 0.55;
+          const alpha = Math.max(turnAlpha, smileAlpha);
+          const earClosure = Math.max(0, Math.min(1, (1 - ear / Math.max(earBaseline, 0.1)) / 0.75));
+          const closure = (1 - alpha) * earClosure + alpha * blink;
+          const isClosed = closure >= 0.80;
+
+          if (isClosed) {
+            if (!inBlink) { inBlink = true; blinkStart = now / 1000; }
+            closedStreak += dt;
+            openRecStreak = 0;
+            if (closedStreak > 1.5) tier3 = true;
+          } else {
+            if (inBlink) {
+              const bDur = (now / 1000) - blinkStart;
+              if (bDur <= 0.40 && bDur >= 0.04) blinkTimes.push(now / 1000);
+              inBlink = false;
+            }
+            closedStreak = 0;
+            if (tier3) {
+              openRecStreak += dt;
+              if (openRecStreak >= 2.0) tier3 = false;
+            }
+          }
+
+          const offRoad = Math.abs(yaw) > 25 || pitch < -20 || gz.zone !== 'ROAD_CENTER';
+          offRoadStreak = offRoad ? (offRoadStreak + dt) : 0;
+
+          const nowSec = now / 1000;
+          perclosHist.push({ t: nowSec, dt, isClosed: isClosed && closedStreak > 0.4 });
+          while (perclosHist.length && (nowSec - perclosHist[0].t) > 60) perclosHist.shift();
+          while (blinkTimes.length && (nowSec - blinkTimes[0]) > 60) blinkTimes.shift();
+          gazeHist.push({ t: nowSec, gx: gz.gx, gy: gz.gy });
+          while (gazeHist.length && (nowSec - gazeHist[0].t) > 20) gazeHist.shift();
+
+          const span = Math.max(10, Math.min(60, perclosHist.reduce((a, b) => a + b.dt, 0)));
+          const perclos = Math.min(1, perclosHist.filter(x => x.isClosed).reduce((a, b) => a + b.dt, 0) / span);
+          const blinkRate = blinkTimes.length / (span / 60);
+
+          // Slow adaptive drift when steady forward
+          if (!isClosed && !offRoad && Math.abs(yaw) < 12 && Math.abs(pitch) < 10) {
+            pitch0 += Math.min(0.02, dt / 90) * (rawPose.pitch - pitch0);
+            yaw0 += Math.min(0.02, dt / 90) * (rawPose.yaw - yaw0);
+          }
+
+          const score = tier3 ? 12.0 : Math.max(0, Math.min(100, 100 - (perclos / 0.30) * 50 - (offRoadStreak > 2.5 ? 20 : 0)));
+          document.getElementById('eScore').textContent = score.toFixed(1);
+          document.getElementById('ePerclos').textContent = `${(perclos * 100).toFixed(1)}%`;
+          document.getElementById('eEar').textContent = `${ear.toFixed(3)} (${closure.toFixed(2)})`;
+          document.getElementById('ePose').textContent = `${yaw >= 0 ? '+' : ''}${yaw.toFixed(1)}° / ${pitch >= 0 ? '+' : ''}${pitch.toFixed(1)}°`;
+          document.getElementById('eGaze').textContent = gz.zone;
+          document.getElementById('eBlink').textContent = `${blinkRate.toFixed(1)} /min`;
+          document.getElementById('eStatus').textContent = tier3
+            ? 'MICROSLEEP_CRITICAL'
+            : (offRoadStreak > 2.5 ? 'DISTRACTED' : (perclos >= 0.15 ? 'MILD_FATIGUE' : 'NORMAL'));
+        }
+
+        ctx.fillStyle = '#38bdf8';
+        for (const idx of [...LEFT_EYE, ...RIGHT_EYE]) {
+          ctx.beginPath();
+          ctx.arc(lms[idx].x * canvas.width, lms[idx].y * canvas.height, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#f59e0b';
+        for (const idx of [468, 473]) {
+          if (lms[idx]) {
+            ctx.beginPath();
+            ctx.arc(lms[idx].x * canvas.width, lms[idx].y * canvas.height, 3.2, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+      document.getElementById('eFps').textContent = fps.toFixed(1);
+      requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>
